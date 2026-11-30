@@ -1,0 +1,164 @@
+# first-day
+
+**An AI agent that onboards to your repo like a new hire on day one, then tells you everything that got in its way.**
+
+Every engineering org says onboarding matters, and almost none of them measure it. Setup docs
+drift, a dependency quietly disappears, the "one command" setup needs three undocumented env
+vars, and nobody notices until a new hire loses their first week to it.
+
+`first-day` gives a Claude-powered agent nothing but your repository and the instruction a real
+new hire gets: *"Get it building and the tests running; the docs should have everything you
+need."* It reads your README and contributing guides, follows the steps in a disposable Docker
+sandbox, and records every point of friction with evidence and a suggested fix.
+
+An illustrative run:
+
+```
+$ first-day acme/widgets
+📂 .
+📖 README.md
+📖 CONTRIBUTING.md
+▶️  make bootstrap
+⚠️  `make bootstrap` target doesn't exist; README and Makefile disagree
+▶️  pip install -e ".[dev]"
+▶️  pytest -q
+🏁 tests_passed
+✅ Tests pass after two undocumented workarounds.
+
+Outcome: partial · score 66/100 · 3 friction items · 214.6s
+Report:  first-day-report/ONBOARDING_REPORT.md
+```
+
+See [`examples/sample_report.md`](examples/sample_report.md) for the full report format.
+
+## Why
+
+I spent years leading developer platform and DevEx teams, where "time to first commit" was one
+of the metrics we cared about most. We cut onboarding from days to hours, but we only ever
+measured it when a human started. `first-day` turns that into something you can run on every
+commit: a synthetic new hire that catches onboarding regressions the way CI catches test
+regressions.
+
+## What you get
+
+- **A friction log**: each issue categorized (missing docs, wrong docs, missing dependency,
+  environment, build or test failure, unclear instructions) and rated *blocker / major / minor
+  / nit*, with the evidence and a concrete fix.
+- **Milestones with timings**: dependencies installed → build passed → tests passed → app
+  running, and how long each took.
+- **An onboarding score (0–100)** you can track over time or gate in CI.
+- **A command timeline** showing exactly what a newcomer would type and what happened.
+- **Markdown and JSON output**, for humans and for dashboards.
+
+## Quick start
+
+Requirements: Python 3.10+, Docker, and an [Anthropic API key](https://console.anthropic.com/).
+
+```bash
+pip install git+https://github.com/sushant-kadadi/first-day.git
+export ANTHROPIC_API_KEY=sk-ant-...
+
+first-day owner/repo                  # a GitHub repo
+first-day https://gitlab.com/g/p.git  # any git URL
+first-day ./path/to/local/checkout    # a local repo (copied, never modified)
+```
+
+On the first run, `first-day` builds a sandbox image that looks like a freshly set-up laptop
+(Python, Node, Go and build tools). Use `--image` to bring your own, for example your
+company's standard dev container.
+
+### Options
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--goal "..."` | build + tests | Change the day-one task, e.g. "run the app and hit /health" |
+| `--ref BRANCH` | default branch | Onboard to a specific branch or tag |
+| `--out DIR` | `first-day-report` | Where reports are written |
+| `--model NAME` | `claude-sonnet-5-5` | Claude model (or set `FIRST_DAY_MODEL`) |
+| `--max-turns N` | 60 | Upper bound on agent steps |
+| `--image IMAGE` | built-in | Sandbox image |
+| `--sandbox local --yes` | `docker` | Run commands directly; **only on a disposable CI runner** |
+
+Exit code is `0` when onboarding succeeds and `1` otherwise, so it can gate a pipeline.
+
+## How it works
+
+```
+         ┌─────────────────────────────────────────────┐
+         │               Claude (tool use)             │
+         │  persona: capable engineer on day one       │
+         └───────┬───────────────────────────▲─────────┘
+                 │ tool calls                │ results
+   ┌─────────────▼──────────────┐            │
+   │          ToolBox           ├────────────┘
+   │ list_dir · read_file ·     │
+   │ search · run_command ·     │──▶ Session: steps, friction,
+   │ log_friction ·             │    milestones, docs read
+   │ record_milestone · finish  │
+   └─────────────┬──────────────┘
+                 │ run_command
+   ┌─────────────▼──────────────┐       ┌──────────────────────┐
+   │ Docker sandbox             │       │ Report: Markdown +   │
+   │ (throwaway repo copy)      │       │ JSON + score         │
+   └────────────────────────────┘       └──────────────────────┘
+```
+
+- **Workspace**: the repo is shallow-cloned (or copied) into a temp directory; your checkout
+  is never touched.
+- **Sandbox**: commands run in a disposable container with only that copy mounted.
+- **Agent loop**: a plain Anthropic Messages API tool-use loop with prompt caching. No agent
+  framework, so it's easy to read and extend (`first_day/agent.py` is about 120 lines).
+- **Persona**: the system prompt (`first_day/prompts.py`) tells the agent to follow the docs
+  rather than its own instincts, never edit source code, and log every workaround as friction.
+  That's what makes the report reflect a real newcomer's experience.
+
+## Run it in CI
+
+```yaml
+# .github/workflows/onboarding.yml
+name: Onboarding check
+on:
+  schedule: [{ cron: "0 9 * * 1" }]   # weekly
+  workflow_dispatch:
+jobs:
+  first-day:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install git+https://github.com/sushant-kadadi/first-day.git
+      - run: first-day ${{ github.repository }} --sandbox local --yes
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: onboarding-report, path: first-day-report/ }
+```
+
+GitHub-hosted runners are already disposable, so `--sandbox local` is fine there.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest          # agent loop tested with a scripted fake client; no API key needed
+ruff check .
+```
+
+## Roadmap
+
+- Compare runs over time and flag onboarding regressions
+- Post the friction log as a PR comment or GitHub issue
+- Multiple personas (frontend dev, data scientist, Windows/macOS user)
+- Run the same journey with different coding agents and compare
+
+## Limitations
+
+- An agent isn't a person. It's more patient than a human and may push through steps a
+  newcomer would ask about, so treat the friction log as a floor, not a ceiling.
+- Results vary between runs; run a few times for anything you plan to track.
+- Each run costs API tokens (shown at the bottom of the report).
+
+## License
+
+MIT
