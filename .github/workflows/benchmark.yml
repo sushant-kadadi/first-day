@@ -2,7 +2,8 @@ name: Onboarding benchmark
 
 # Runs first-day against every repo in benchmarks/repos.txt and commits the
 # reports plus a summary table to results/. Trigger it manually from the
-# Actions tab. Needs an ANTHROPIC_API_KEY repository secret.
+# Actions tab. Needs an ANTHROPIC_API_KEY repository secret. When it finishes,
+# the Metrics dashboard workflow refreshes the published dashboard.
 on:
   workflow_dispatch:
     inputs:
@@ -82,6 +83,10 @@ jobs:
             rm -rf "results/$name" && cp -r "$d" "results/$name"
           done
           python scripts/summarize.py results
+          # Append each run's onboarding metrics to the shared history for the dashboard.
+          for m in results/*/metrics.json; do
+            [ -f "$m" ] && python -c "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))" "$m" >> results/history.jsonl
+          done
       - name: Commit results
         run: |
           git config user.name "github-actions[bot]"

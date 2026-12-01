@@ -137,6 +137,56 @@ jobs:
 
 GitHub-hosted runners are already disposable, so `--sandbox local` is fine there.
 
+## DevEx metrics: DORA, SPACE and DX Core 4
+
+Onboarding is one part of developer experience. `first-day` also measures the rest, and
+labels every number with where it came from, so a proxy is never mistaken for the real thing.
+
+| Layer | Metrics | Source |
+|---|---|---|
+| Onboarding (every run) | Score, time to first build, time to passing tests, friction by severity, failed-step ratio → mapped to SPACE *Efficiency & flow* / *Activity* and Core 4 *Effectiveness* | `onboarding` |
+| Repository history | DORA: deployment frequency, lead time for changes, change failure rate, failed deployment recovery time · Core 4: diffs per engineer (team level), plus its Speed and Quality secondary metrics | `system` or `proxy` |
+| Developer survey | Core 4 Developer Experience Index, % time on new capabilities, perceived delivery/quality, SPACE satisfaction | `survey` |
+
+```bash
+# DORA + Core 4 from GitHub (uses GITHUB_TOKEN if set)
+first-day metrics owner/repo --days 90
+
+# Add survey results (only a survey can measure these)
+first-day metrics owner/repo --survey survey.json   # {"dxi": 72, "pct_time_new_capabilities": 0.48}
+
+# Keep history and build a static dashboard
+first-day metrics owner/repo --history results/history.jsonl
+first-day dashboard --history results/history.jsonl --out site
+```
+
+When a repo has no deployment records, deployment frequency falls back to releases and change
+failure rate falls back to revert/hotfix PRs; both are marked `proxy`.
+
+### Export hooks
+
+Send any run's metrics where your team already looks, with `--export`:
+
+| Exporter | Configure with |
+|---|---|
+| `otel` (Grafana, Datadog, Splunk Observability, …) | `OTEL_EXPORTER_OTLP_ENDPOINT`, optional `OTEL_EXPORTER_OTLP_HEADERS` |
+| `splunk` (HTTP Event Collector) | `SPLUNK_HEC_URL`, `SPLUNK_HEC_TOKEN`, optional `SPLUNK_HEC_INDEX` |
+| `webhook` (Slack relays, Zapier, custom) | `FIRST_DAY_WEBHOOK_URL` |
+
+```bash
+first-day owner/repo --export otel,splunk
+first-day metrics owner/repo --export webhook
+```
+
+Need something else? Register your own exporter under the `first_day.exporters` entry-point
+group: a callable that returns an object with an `export(snapshot)` method.
+
+### Dashboard
+
+The [Metrics dashboard workflow](.github/workflows/metrics.yml) collects metrics weekly (and
+after each benchmark run) and publishes a single-page dashboard to GitHub Pages. To enable it
+on your fork: **Settings → Pages → Source: GitHub Actions**.
+
 ## Onboarding benchmark
 
 [`results/`](results/) holds first-day reports for well-known open-source projects, listed in

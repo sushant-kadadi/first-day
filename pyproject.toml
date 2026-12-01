@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "first-day"
-version = "0.1.0"
+version = "0.2.0"
 description = "An AI agent that onboards to your repo like a new hire on day one, then tells you everything that got in its way."
 readme = "README.md"
 requires-python = ">=3.10"

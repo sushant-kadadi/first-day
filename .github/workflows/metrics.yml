@@ -1,0 +1,71 @@
+name: Metrics dashboard
+
+# Collects DORA and DX Core 4 metrics from GitHub for every repo in
+# benchmarks/repos.txt, appends them to results/history.jsonl, and publishes
+# the dashboard to GitHub Pages. No API key needed: it uses GITHUB_TOKEN.
+on:
+  schedule:
+    - cron: "17 14 * * 1" # weekly, Monday morning Pacific
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Time window in days"
+        default: "90"
+  workflow_run:
+    workflows: ["Onboarding benchmark"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: metrics-dashboard
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Collect DORA and Core 4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p results
+          grep -v '^\s*#' benchmarks/repos.txt | grep -v '^\s*$' | while read -r repo; do
+            echo "::group::$repo"
+            first-day metrics "$repo" --days "${{ inputs.days || '90' }}" \
+              --history results/history.jsonl || echo "::warning::metrics failed for $repo"
+            echo "::endgroup::"
+          done
+      - name: Build dashboard
+        run: |
+          first-day dashboard --history results/history.jsonl --out site \
+            --title "first-day: DevEx metrics for open-source projects"
+      - name: Commit history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/history.jsonl
+          git diff --cached --quiet && exit 0
+          git commit -m "Update metrics history"
+          git pull --rebase -q && git push
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: collect
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

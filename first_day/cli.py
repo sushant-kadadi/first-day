@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -36,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="first-day",
         description="Onboard an AI agent to a repo like a new hire, and get a report of everything "
         "that got in its way.",
+        epilog="Other commands: 'first-day metrics owner/repo' computes DORA and DX Core 4 from "
+        "GitHub data; 'first-day dashboard' builds an HTML dashboard from metrics history.",
     )
     p.add_argument("target", help="GitHub URL, owner/repo shorthand, or local path")
     p.add_argument("--ref", help="Branch or tag to check out (remote repos only)")
@@ -55,6 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--image", default=DEFAULT_IMAGE, help="Docker image for the sandbox")
     p.add_argument("--yes", action="store_true", help="Skip the confirmation for --sandbox local")
     p.add_argument("--quiet", action="store_true", help="Only print the final summary")
+    p.add_argument("--export", default="", help="Comma-separated exporters: otel,splunk,webhook")
+    p.add_argument("--history", help="Append this run's metrics to a JSON-lines history file")
     p.add_argument("--version", action="version", version=f"first-day {__version__}")
     return p
 
@@ -91,7 +96,78 @@ def make_sandbox(args: argparse.Namespace, workdir: Path) -> Sandbox:
     return LocalSandbox(workdir)
 
 
+def build_metrics_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="first-day metrics",
+        description="Compute DORA and DX Core 4 metrics from a GitHub repo's history.",
+    )
+    p.add_argument("repo", help="owner/repo or GitHub URL")
+    p.add_argument("--days", type=int, default=30, help="Time window (default: %(default)s)")
+    p.add_argument("--environment", default="production", help="Deployment environment name")
+    p.add_argument(
+        "--survey",
+        help="JSON file with survey results (dxi, "
+        "pct_time_new_capabilities, perceived_rate_of_delivery, ...)",
+    )
+    p.add_argument("--export", default="", help="Comma-separated exporters: otel,splunk,webhook")
+    p.add_argument("--history", help="Append the snapshot to a JSON-lines history file")
+    p.add_argument("--out", help="Also write the snapshot to this JSON file")
+    return p
+
+
+def metrics_main(argv: list[str]) -> int:
+    from .metrics.github import GitHubCollector
+
+    args = build_metrics_parser().parse_args(argv)
+    survey = json.loads(Path(args.survey).read_text()) if args.survey else None
+    import urllib.error
+
+    try:
+        snap = GitHubCollector(args.repo, args.days, environment=args.environment).collect(survey)
+    except urllib.error.HTTPError as e:
+        hint = " Set GITHUB_TOKEN to raise the API rate limit." if e.code in (403, 429) else ""
+        print(f"GitHub API error {e.code} for {args.repo}.{hint}", file=sys.stderr)
+        return 2
+    for m in snap.metrics:
+        value = "—" if m.value is None else f"{m.value:g}"
+        flag = "" if m.source == "system" else f"  [{m.source}]"
+        print(f"{m.name:46} {value:>10} {m.unit}{flag}")
+    if args.out:
+        Path(args.out).write_text(json.dumps(snap.to_dict(), indent=2))
+    return _publish(snap, args.export, args.history)
+
+
+def dashboard_main(argv: list[str]) -> int:
+    from .dashboard import write_site
+
+    p = argparse.ArgumentParser(
+        prog="first-day dashboard", description="Build a static HTML metrics dashboard."
+    )
+    p.add_argument("--history", default="results/history.jsonl")
+    p.add_argument("--out", default="site")
+    p.add_argument("--title", default="first-day metrics")
+    args = p.parse_args(argv)
+    print(f"Dashboard: {write_site(args.history, args.out, args.title)}")
+    return 0
+
+
+def _publish(snap, export: str, history: str | None) -> int:
+    from .metrics.exporters import JsonFileExporter, export_all
+
+    if history:
+        JsonFileExporter(history).export(snap)
+    errors = export_all(snap, [e.strip() for e in export.split(",") if e.strip()])
+    for err in errors:
+        print(f"export failed: {err}", file=sys.stderr)
+    return 1 if errors else 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "metrics":
+        return metrics_main(argv[1:])
+    if argv and argv[0] == "dashboard":
+        return dashboard_main(argv[1:])
     args = build_parser().parse_args(argv)
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("Set ANTHROPIC_API_KEY to run first-day.", file=sys.stderr)
@@ -132,6 +208,11 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(workdir.parent, ignore_errors=True)
 
     md_path, json_path = write_reports(session, Path(args.out))
+    from .metrics.onboarding import from_session
+
+    snap = from_session(session)
+    (Path(args.out) / "metrics.json").write_text(json.dumps(snap.to_dict(), indent=2))
+    _publish(snap, args.export, args.history)
     print()
     print(
         f"Outcome: {session.outcome} · score {onboarding_score(session)}/100 · "
