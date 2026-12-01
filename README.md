@@ -137,6 +137,14 @@ jobs:
 
 GitHub-hosted runners are already disposable, so `--sandbox local` is fine there.
 
+## Onboarding benchmark
+
+[`results/`](results/) holds first-day reports for well-known open-source projects, listed in
+[`benchmarks/repos.txt`](benchmarks/repos.txt). The
+[benchmark workflow](.github/workflows/benchmark.yml) runs each one on a fresh GitHub Actions
+runner and commits the reports plus a summary table. To run it on your fork, add an
+`ANTHROPIC_API_KEY` repository secret and start **Onboarding benchmark** from the Actions tab.
+
 ## Development
 
 ```bash

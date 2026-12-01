@@ -1,0 +1,7 @@
+# Repos for the onboarding benchmark: one GitHub owner/repo per line.
+# Picked for clear contributor docs across Python, JavaScript and Go.
+pallets/flask
+psf/requests
+encode/httpx
+expressjs/express
+spf13/cobra
