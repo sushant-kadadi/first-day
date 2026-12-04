@@ -22,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 from .model import Metric, MetricsSnapshot
 
 API = "https://api.github.com"
-MAX_PAGES = 10
+MAX_PAGES = 30
+MAX_STATUS_LOOKUPS = 60  # keeps API usage bounded for busy repos
 FAILED_STATES = {"failure", "error"}
 REVERT = re.compile(r"^revert\b", re.IGNORECASE)
 HOTFIX = re.compile(r"\b(hotfix|hot-fix)\b", re.IGNORECASE)
@@ -85,41 +86,85 @@ class GitHubCollector:
             if len(items) < 100:
                 return
 
-    def merged_prs(self) -> list[dict]:
+    def merged_prs(self, since: datetime | None = None) -> list[dict]:
+        since = since or self.since
+
         def too_old(pr: dict) -> bool:
             updated = _parse(pr.get("updated_at"))
-            return updated is not None and updated < self.since
+            return updated is not None and updated < since
 
         prs = self._pages(
             "pulls", {"state": "closed", "sort": "updated", "direction": "desc"}, stop=too_old
         )
-        return [p for p in prs if (m := _parse(p.get("merged_at"))) and m >= self.since]
+        return [p for p in prs if (m := _parse(p.get("merged_at"))) and m >= since]
 
-    def releases(self) -> list[dict]:
-        rels = self._pages("releases", {})
+    def releases(self, since: datetime | None = None) -> list[dict]:
+        since = since or self.since
+
+        def too_old(rel: dict) -> bool:  # newest first
+            t = _parse(rel.get("published_at") or rel.get("created_at"))
+            return t is not None and t < since - timedelta(days=30)
+
+        rels = self._pages("releases", {}, stop=too_old)
         return [
             r
             for r in rels
-            if not r.get("draft") and (t := _parse(r.get("published_at"))) and t >= self.since
+            if not r.get("draft") and (t := _parse(r.get("published_at"))) and t >= since
         ]
 
-    def deployments(self) -> list[dict]:
-        deps = self._pages("deployments", {"environment": self.environment})
-        recent = [d for d in deps if (t := _parse(d.get("created_at"))) and t >= self.since]
-        for d in recent:
+    def deployments(self, since: datetime | None = None) -> list[dict]:
+        since = since or self.since
+
+        def too_old(dep: dict) -> bool:  # newest first
+            t = _parse(dep.get("created_at"))
+            return t is not None and t < since
+
+        recent = list(self._pages("deployments", {"environment": self.environment}, stop=too_old))
+        for d in recent[:MAX_STATUS_LOOKUPS]:
             statuses = self.fetch(d["statuses_url"]) if d.get("statuses_url") else []
             d["_state"] = statuses[0]["state"] if statuses else None  # newest first
+        # Only deployments whose outcome we looked up count toward failure rates.
         return recent
 
     # -- metrics --------------------------------------------------------------
     def collect(self, survey: dict | None = None) -> MetricsSnapshot:
-        prs = self.merged_prs()
-        releases = self.releases()
-        deployments = self.deployments()
+        """Metrics for the window ending now."""
+        return self.collect_series(1, survey)[-1]
+
+    def collect_series(self, weeks: int = 1, survey: dict | None = None) -> list[MetricsSnapshot]:
+        """One snapshot per week for the last `weeks` weeks, from a single fetch of the data.
+
+        Fetching once and slicing locally keeps API usage flat no matter how many
+        weeks of history are backfilled.
+        """
+        earliest = self.now - timedelta(days=self.days + 7 * (weeks - 1))
+        prs = self.merged_prs(earliest)
+        releases = self.releases(earliest)
+        deployments = self.deployments(earliest)
+        snaps = []
+        for k in range(weeks - 1, -1, -1):
+            as_of = self.now - timedelta(weeks=k)
+            snap = self._compute(prs, releases, deployments, as_of)
+            snap.add(*survey_metrics(survey or {}))
+            snaps.append(snap)
+        return snaps
+
+    def _compute(self, all_prs, all_releases, all_deployments, now: datetime) -> MetricsSnapshot:
+        since = now - timedelta(days=self.days)
+
+        def within(ts: str | None) -> bool:
+            t = _parse(ts)
+            return t is not None and since <= t <= now
+
+        prs = [p for p in all_prs if within(p.get("merged_at"))]
+        releases = [r for r in all_releases if within(r.get("published_at"))]
+        deployments = [d for d in all_deployments if within(d.get("created_at"))]
+        # A PR merged in the window may ship in a release after it, up to `now`.
+        shipped_releases = [
+            r for r in all_releases if (t := _parse(r.get("published_at"))) and since <= t <= now
+        ]
         weeks = self.days / 7
-        snap = MetricsSnapshot(
-            repo=self.repo, window_days=self.days, collected_at=self.now.timestamp()
-        )
+        snap = MetricsSnapshot(repo=self.repo, window_days=self.days, collected_at=now.timestamp())
 
         # Deployment frequency (DORA; Core 4 Speed secondary)
         if deployments:
@@ -148,7 +193,7 @@ class GitHubCollector:
             )
 
         # Lead time for changes: PR opened -> first release after merge (or merge).
-        release_times = sorted(_parse(r["published_at"]) for r in releases)
+        release_times = sorted(_parse(r["published_at"]) for r in shipped_releases)
         lead_hours, used_release = [], False
         for pr in prs:
             opened, merged = _parse(pr["created_at"]), _parse(pr["merged_at"])
@@ -177,18 +222,19 @@ class GitHubCollector:
             or HOTFIX.search(p.get("title", ""))
             or any(HOTFIX.search(lbl.get("name", "")) for lbl in p.get("labels", []))
         ]
-        if deployments:
-            failed = [d for d in deployments if d.get("_state") in FAILED_STATES]
+        checked = [d for d in deployments if "_state" in d]
+        if checked:
+            failed = [d for d in checked if d.get("_state") in FAILED_STATES]
             cfr = Metric(
                 "dora.change_failure_rate",
-                round(len(failed) / len(deployments), 3),
+                round(len(failed) / len(checked), 3),
                 "ratio",
                 "dora",
                 "stability",
                 "system",
                 "Failed / total deployments",
             )
-            recovery = self._recovery_hours(deployments)
+            recovery = self._recovery_hours(checked)
         else:
             cfr = Metric(
                 "dora.change_failure_rate",
@@ -258,7 +304,6 @@ class GitHubCollector:
                 cfr.note,
             ),
         )
-        snap.add(*survey_metrics(survey or {}))
         return snap
 
     def _recovery_hours(self, deployments: list[dict]) -> float | None:

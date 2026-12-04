@@ -1,16 +1,19 @@
 name: Metrics dashboard
 
 # Collects DORA and DX Core 4 metrics from GitHub for every repo in
-# benchmarks/repos.txt, appends them to results/history.jsonl, and publishes
+# benchmarks/metrics-repos.txt, appends them to results/history.jsonl, and publishes
 # the dashboard to GitHub Pages. No API key needed: it uses GITHUB_TOKEN.
 on:
+  push:
+    branches: [main]
+    paths: ["benchmarks/metrics-repos.txt", ".github/workflows/metrics.yml"]
   schedule:
     - cron: "17 14 * * 1" # weekly, Monday morning Pacific
   workflow_dispatch:
     inputs:
       days:
-        description: "Time window in days"
-        default: "90"
+        description: "Rolling window in days for each weekly point"
+        default: "30"
   workflow_run:
     workflows: ["Onboarding benchmark"]
     types: [completed]
@@ -38,16 +41,19 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p results
-          grep -v '^\s*#' benchmarks/repos.txt | grep -v '^\s*$' | while read -r repo; do
-            echo "::group::$repo"
-            first-day metrics "$repo" --days "${{ inputs.days || '90' }}" \
+          grep -v '^\s*#' benchmarks/metrics-repos.txt | grep -v '^\s*$' | while read -r repo; do
+            # First time we see a repo, backfill 12 weekly points so trends show immediately.
+            weeks=1
+            grep -q "\"repo\": \"$repo\"" results/history.jsonl 2>/dev/null || weeks=12
+            echo "::group::$repo (weeks: $weeks)"
+            first-day metrics "$repo" --days "${{ inputs.days || '30' }}" --backfill-weeks "$weeks" \
               --history results/history.jsonl || echo "::warning::metrics failed for $repo"
             echo "::endgroup::"
           done
       - name: Build dashboard
         run: |
           first-day dashboard --history results/history.jsonl --out site \
-            --title "first-day: DevEx metrics for open-source projects"
+            --title "DORA and DX Core 4 for open-source projects"
       - name: Commit history
         run: |
           git config user.name "github-actions[bot]"

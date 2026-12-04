@@ -112,6 +112,12 @@ def build_metrics_parser() -> argparse.ArgumentParser:
     p.add_argument("--export", default="", help="Comma-separated exporters: otel,splunk,webhook")
     p.add_argument("--history", help="Append the snapshot to a JSON-lines history file")
     p.add_argument("--out", help="Also write the snapshot to this JSON file")
+    p.add_argument(
+        "--backfill-weeks",
+        type=int,
+        default=1,
+        help="Also compute weekly snapshots for this many past weeks (one data fetch)",
+    )
     return p
 
 
@@ -123,17 +129,24 @@ def metrics_main(argv: list[str]) -> int:
     import urllib.error
 
     try:
-        snap = GitHubCollector(args.repo, args.days, environment=args.environment).collect(survey)
+        collector = GitHubCollector(args.repo, args.days, environment=args.environment)
+        snaps = collector.collect_series(max(1, args.backfill_weeks), survey)
     except urllib.error.HTTPError as e:
         hint = " Set GITHUB_TOKEN to raise the API rate limit." if e.code in (403, 429) else ""
         print(f"GitHub API error {e.code} for {args.repo}.{hint}", file=sys.stderr)
         return 2
+    snap = snaps[-1]
     for m in snap.metrics:
         value = "—" if m.value is None else f"{m.value:g}"
         flag = "" if m.source == "system" else f"  [{m.source}]"
         print(f"{m.name:46} {value:>10} {m.unit}{flag}")
     if args.out:
         Path(args.out).write_text(json.dumps(snap.to_dict(), indent=2))
+    if args.history:
+        from .metrics.exporters import JsonFileExporter
+
+        for older in snaps[:-1]:
+            JsonFileExporter(args.history).export(older)
     return _publish(snap, args.export, args.history)
 
 

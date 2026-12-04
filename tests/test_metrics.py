@@ -213,3 +213,29 @@ def test_history_and_dashboard(tmp_path):
     assert "<polyline" in page  # trend chart rendered
     index = write_site(hist, tmp_path / "site")
     assert index.read_text().startswith("<!DOCTYPE html>")
+
+
+def test_weekly_series_from_one_fetch():
+    gh = FakeGitHub(
+        pulls=[pr(1, 20, 19), pr(2, 10, 9), pr(3, 3, 2)],
+        releases=[{"published_at": iso(1), "draft": False}],
+    )
+    collector = GitHubCollector("acme/widgets", days=7, fetch=gh, now=NOW)
+    snaps = collector.collect_series(3)
+    assert len(snaps) == 3
+    assert [s.collected_at for s in snaps] == sorted(s.collected_at for s in snaps)
+    # Each weekly window only counts PRs merged inside it.
+    notes = [s.get("core4.speed.diffs_per_engineer").note for s in snaps]
+    assert notes == ["1 merged PRs from 1 contributors; team level"] * 3
+    # The release only exists for the latest window.
+    assert snaps[-1].get("dora.lead_time_for_changes").source == "system"
+    assert snaps[0].get("dora.lead_time_for_changes").source == "proxy"
+    # One fetch per endpoint, regardless of weeks.
+    assert len([u for u in gh.urls if "/pulls?" in u]) == 1
+
+
+def test_dashboard_hides_empty_onboarding_section(tmp_path):
+    s = snapshot()
+    page = render([s])
+    assert "Onboarding (first-day run)" not in page
+    assert "DX Core 4" in page

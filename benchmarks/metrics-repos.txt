@@ -1,0 +1,12 @@
+# Public repos shown on the DORA / DX Core 4 dashboard: one owner/repo per line.
+# A mix of languages and release styles (frequent releases vs. scheduled trains).
+kubernetes/kubernetes
+grafana/grafana
+argoproj/argo-cd
+prometheus/prometheus
+traefik/traefik
+backstage/backstage
+hashicorp/terraform
+envoyproxy/envoy
+vitejs/vite
+cli/cli

@@ -161,6 +161,9 @@ def render(history: list[MetricsSnapshot], title: str = "first-day metrics") -> 
             + "".join(_tile(snap, *t) for t in tiles)
             + "</div>"
             for name, tiles in SECTIONS
+            # Skip a section with no data at all (e.g. no onboarding runs for this repo),
+            # except Core 4, whose empty survey tiles are shown on purpose.
+            if name == "DX Core 4" or any(snap.value(t[0]) is not None for t in tiles)
         )
         window = f" · last {snap.window_days} days" if snap.window_days else ""
         cards.append(
