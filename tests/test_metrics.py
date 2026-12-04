@@ -239,3 +239,14 @@ def test_dashboard_hides_empty_onboarding_section(tmp_path):
     page = render([s])
     assert "Onboarding (first-day run)" not in page
     assert "DX Core 4" in page
+
+
+def test_dashboard_hides_empty_trend_charts():
+    from first_day.dashboard import render
+    from first_day.metrics.model import Metric, MetricsSnapshot
+
+    snap = MetricsSnapshot(repo="o/r", window_days=30)
+    snap.add(Metric("dora.deployment_frequency", 1.0, "per_week", "dora", "throughput", "proxy"))
+    page = render([snap], "t")
+    assert "Deployment frequency" in page
+    assert "<h3>Onboarding score</h3>" not in page

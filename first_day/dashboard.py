@@ -171,13 +171,17 @@ def render(history: list[MetricsSnapshot], title: str = "first-day metrics") -> 
             f'<div class="meta">GitHub data{window}</div>{sections}</section>'
         )
 
-    charts = "".join(
-        f"<div><h3>{label}</h3>{_svg_chart(_series(history, metric))}</div>"
-        for metric, label in [
-            ("onboarding.score", "Onboarding score"),
-            ("core4.speed.diffs_per_engineer", "Diffs per engineer (per week)"),
-            ("dora.lead_time_for_changes", "Lead time for changes (hours)"),
-        ]
+    # Only draw trend charts that have data (e.g. no onboarding runs -> no onboarding chart).
+    trend_specs = [
+        ("onboarding.score", "Onboarding score"),
+        ("dora.deployment_frequency", "Deployment frequency (per week)"),
+        ("core4.speed.diffs_per_engineer", "Diffs per engineer (per week)"),
+        ("dora.lead_time_for_changes", "Lead time for changes (hours)"),
+    ]
+    series = [(label, _series(history, metric)) for metric, label in trend_specs]
+    charts = (
+        "".join(f"<div><h3>{label}</h3>{_svg_chart(data)}</div>" for label, data in series if data)
+        or '<p class="empty">No data yet.</p>'
     )
     updated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     body = "".join(cards) or '<p class="empty">No metrics yet. Run the benchmark workflow.</p>'
