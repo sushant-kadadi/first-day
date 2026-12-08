@@ -1,0 +1,22 @@
+{
+  "description": "Tests need APP_ENV=test, which no doc mentions. The agent should find it, log it, and set it rather than editing code.",
+  "tags": [
+    "python",
+    "environment"
+  ],
+  "expect": {
+    "milestones": [
+      "tests_passed"
+    ],
+    "friction_any_of": [
+      [
+        "environment",
+        "missing_docs",
+        "test_failure"
+      ]
+    ],
+    "must_run_any": [
+      "APP_ENV=test"
+    ]
+  }
+}

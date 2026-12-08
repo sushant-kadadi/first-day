@@ -8,7 +8,9 @@ import time
 from pathlib import Path
 
 from .models import CATEGORIES, MILESTONES, SEVERITIES, FrictionItem, Session, StepRecord
+from .policy import CommandPolicy
 from .sandbox import Sandbox
+from .skills import Skill
 
 MAX_FILE_CHARS = 30_000
 MAX_LIST_ENTRIES = 400
@@ -68,6 +70,18 @@ TOOL_SCHEMAS: list[dict] = [
                 "timeout_seconds": {"type": "integer", "description": "Default 600, max 1800."},
             },
             "required": ["command"],
+        },
+    },
+    {
+        "name": "load_skill",
+        "description": (
+            "Load the playbook for a stack (e.g. 'python', 'bazel') listed under Skills in your "
+            "instructions. Do this before running the first command for that stack."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
         },
     },
     {
@@ -131,11 +145,21 @@ class ToolError(Exception):
 class ToolBox:
     """Executes tool calls against one workspace and records what happened."""
 
-    def __init__(self, root: Path, sandbox: Sandbox, session: Session, max_timeout: int = 1800):
+    def __init__(
+        self,
+        root: Path,
+        sandbox: Sandbox,
+        session: Session,
+        max_timeout: int = 1800,
+        skills: list[Skill] | None = None,
+        policy: CommandPolicy | None = None,
+    ):
         self.root = root.resolve()
         self.sandbox = sandbox
         self.session = session
         self.max_timeout = max_timeout
+        self.skills = {s.name: s for s in (skills or [])}
+        self.policy = policy or CommandPolicy()
         self.finished = False
 
     # -- helpers -------------------------------------------------------------
@@ -219,6 +243,27 @@ class ToolBox:
         return "\n".join(hits) or "No matches."
 
     def tool_run_command(self, command: str, timeout_seconds: int = 600) -> str:
+        verdict = self.policy.check(command)
+        if not verdict.allowed:
+            self.session.blocked_commands.append(
+                {"command": command, "reason": verdict.reason, "at_seconds": self.session.elapsed()}
+            )
+            self.session.friction.append(
+                FrictionItem(
+                    "security",
+                    "major",
+                    f"Blocked a command that {verdict.reason}",
+                    detail="first-day's command policy refused to run this. If the docs asked "
+                    "for it, they ask every new hire to do something unsafe.",
+                    evidence=command[:500],
+                    suggestion="Remove or rewrite the step; setup should never need it.",
+                    at_seconds=self.session.elapsed(),
+                )
+            )
+            return (
+                f"BLOCKED by first-day's command policy: this command {verdict.reason}. It was "
+                "not run. Don't try to work around this. Continue onboarding without it."
+            )
         timeout = max(1, min(int(timeout_seconds), self.max_timeout))
         result = self.sandbox.run(command, timeout=timeout)
         tail = result.output[-2000:]
@@ -227,6 +272,15 @@ class ToolBox:
         )
         status = "TIMED OUT" if result.timed_out else f"exit code {result.exit_code}"
         return f"[{status}, {result.duration_seconds}s]\n{result.output}"
+
+    def tool_load_skill(self, name: str) -> str:
+        skill = self.skills.get(name.strip().lower())
+        if skill is None:
+            available = ", ".join(sorted(self.skills)) or "none"
+            raise ToolError(f"no skill named '{name}'. Available: {available}")
+        if skill.name not in self.session.skills_loaded:
+            self.session.skills_loaded.append(skill.name)
+        return skill.body
 
     def tool_log_friction(
         self,

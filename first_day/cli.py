@@ -12,11 +12,12 @@ from importlib import resources
 from pathlib import Path
 
 from . import __version__
-from .agent import DEFAULT_MODEL, OnboardingAgent
+from .agent import DEFAULT_MODEL
 from .models import Session
 from .report import onboarding_score, write_reports
+from .runner import run_session
 from .sandbox import DockerSandbox, LocalSandbox, Sandbox
-from .tools import ToolBox
+from .skills import detect, load_skills
 from .workspace import WorkspaceError, normalize_target, prepare
 
 DEFAULT_IMAGE = "first-day/sandbox:latest"
@@ -28,6 +29,7 @@ ICONS = {
     "run_command": "▶️ ",
     "log_friction": "⚠️ ",
     "record_milestone": "🏁",
+    "load_skill": "🧰",
     "finish": "✅",
 }
 
@@ -38,7 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Onboard an AI agent to a repo like a new hire, and get a report of everything "
         "that got in its way.",
         epilog="Other commands: 'first-day metrics owner/repo' computes DORA and DX Core 4 from "
-        "GitHub data; 'first-day dashboard' builds an HTML dashboard from metrics history.",
+        "GitHub data; 'first-day dashboard' builds an HTML dashboard from metrics history; "
+        "'first-day eval' scores the agent against known repos; 'first-day mcp' serves the "
+        "tools over MCP.",
     )
     p.add_argument("target", help="GitHub URL, owner/repo shorthand, or local path")
     p.add_argument("--ref", help="Branch or tag to check out (remote repos only)")
@@ -56,6 +60,14 @@ def build_parser() -> argparse.ArgumentParser:
         "disposable CI runner.",
     )
     p.add_argument("--image", default=DEFAULT_IMAGE, help="Docker image for the sandbox")
+    p.add_argument(
+        "--skills",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="Extra skills folder (DIR/<name>/SKILL.md); repeatable. Skills inside the target "
+        "repo are never loaded.",
+    )
     p.add_argument("--yes", action="store_true", help="Skip the confirmation for --sandbox local")
     p.add_argument("--quiet", action="store_true", help="Only print the final summary")
     p.add_argument("--export", default="", help="Comma-separated exporters: otel,splunk,webhook")
@@ -181,6 +193,14 @@ def main(argv: list[str] | None = None) -> int:
         return metrics_main(argv[1:])
     if argv and argv[0] == "dashboard":
         return dashboard_main(argv[1:])
+    if argv and argv[0] == "eval":
+        from .evals import eval_main
+
+        return eval_main(argv[1:])
+    if argv and argv[0] == "mcp":
+        from .mcp_server import mcp_main
+
+        return mcp_main(argv[1:])
     args = build_parser().parse_args(argv)
     if not os.environ.get("ANTHROPIC_API_KEY"):
         print("Set ANTHROPIC_API_KEY to run first-day.", file=sys.stderr)
@@ -195,6 +215,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     session = Session(target=normalize_target(args.target), model=args.model)
+    skills = load_skills([Path(d) for d in args.skills])
+    detected = detect(workdir, skills)
+    if detected and not args.quiet:
+        print(f"🧰 stack: {', '.join(s.name for s in detected)}", flush=True)
 
     def on_event(kind: str, text: str) -> None:
         if args.quiet:
@@ -204,16 +228,16 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with make_sandbox(args, workdir) as sandbox:
-            toolbox = ToolBox(workdir, sandbox, session)
-            agent = OnboardingAgent(
+            run_session(
                 anthropic.Anthropic(),
-                toolbox,
+                workdir,
+                sandbox,
                 session,
-                model=args.model,
+                skills=skills,
+                goal=args.goal,
                 max_turns=args.max_turns,
                 on_event=on_event,
             )
-            agent.run(args.goal)
     except KeyboardInterrupt:
         print("\nInterrupted; writing a partial report.", file=sys.stderr)
         session.outcome = "incomplete"
@@ -229,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print(
         f"Outcome: {session.outcome} · score {onboarding_score(session)}/100 · "
-        f"{len(session.friction)} friction items · {session.elapsed()}s"
+        f"{len(session.friction)} friction items · {session.elapsed()}s · "
+        f"est. ${session.cost_usd():.2f}"
     )
     print(f"Report:  {md_path}")
     print(f"JSON:    {json_path}")

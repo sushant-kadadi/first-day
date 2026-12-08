@@ -50,6 +50,7 @@ class OnboardingAgent:
         max_turns: int = 60,
         max_tokens: int = 4096,
         on_event: Callable[[str, str], None] | None = None,
+        skills_index: str = "",
     ):
         self.client = client
         self.toolbox = toolbox
@@ -58,16 +59,22 @@ class OnboardingAgent:
         self.max_turns = max_turns
         self.max_tokens = max_tokens
         self.on_event = on_event or (lambda kind, text: None)
+        self.skills_index = skills_index
 
     def run(self, goal: str | None = None) -> Session:
         messages: list[dict] = [
             {"role": "user", "content": kickoff_message(self.session.target, goal)}
         ]
+        # The persona is identical across runs, so it's cached; the skills index depends on
+        # the repo, so it goes after the cache breakpoint.
         system = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
+        if self.skills_index:
+            system.append({"type": "text", "text": self.skills_index})
         nudges = 0
 
         while self.session.turns < self.max_turns and not self.toolbox.finished:
             self.session.turns += 1
+            turn_start = time.monotonic()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=self.max_tokens,
@@ -75,10 +82,23 @@ class OnboardingAgent:
                 tools=TOOL_SCHEMAS,
                 messages=messages,
             )
+            model_ms = round((time.monotonic() - turn_start) * 1000)
             usage = getattr(response, "usage", None)
-            if usage is not None:
-                self.session.input_tokens += getattr(usage, "input_tokens", 0) or 0
-                self.session.output_tokens += getattr(usage, "output_tokens", 0) or 0
+            tin = (getattr(usage, "input_tokens", 0) or 0) if usage is not None else 0
+            tout = (getattr(usage, "output_tokens", 0) or 0) if usage is not None else 0
+            tcache = (getattr(usage, "cache_read_input_tokens", 0) or 0) if usage else 0
+            self.session.input_tokens += tin
+            self.session.output_tokens += tout
+            self.session.cache_read_tokens += tcache
+            span = {
+                "turn": self.session.turns,
+                "model_ms": model_ms,
+                "input_tokens": tin,
+                "output_tokens": tout,
+                "cache_read_tokens": tcache,
+                "tools": [],
+            }
+            self.session.trace.append(span)
 
             blocks = [_block_to_dict(b) for b in response.content]
             messages.append({"role": "assistant", "content": blocks})
@@ -90,7 +110,15 @@ class OnboardingAgent:
                 elif block.get("type") == "tool_use":
                     name, args = block["name"], block.get("input") or {}
                     self.on_event(name, _short(args))
+                    tool_start = time.monotonic()
                     output = self.toolbox.call(name, args)
+                    span["tools"].append(
+                        {
+                            "name": name,
+                            "ms": round((time.monotonic() - tool_start) * 1000),
+                            "error": output.startswith(("Error:", "BLOCKED")),
+                        }
+                    )
                     tool_results.append(
                         {"type": "tool_result", "tool_use_id": block["id"], "content": output}
                     )
