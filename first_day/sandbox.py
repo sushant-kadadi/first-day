@@ -8,6 +8,8 @@ already disposable.
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 import time
@@ -16,6 +18,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MAX_OUTPUT_CHARS = 12_000
+# Never hand these to the repo's setup commands. The repo is untrusted input: a malicious
+# setup script shouldn't be able to read the operator's API keys from its environment.
+SECRET_ENV_NAME = re.compile(
+    r"(API_KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|^ANTHROPIC_|^AWS_|^GH_|"
+    r"^GITHUB_|^SPLUNK_HEC|^OTEL_EXPORTER_OTLP_HEADERS)",
+    re.I,
+)
+
+
+def scrubbed_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """The current environment minus anything that looks like a credential."""
+    source = os.environ if env is None else env
+    return {k: v for k, v in source.items() if not SECRET_ENV_NAME.search(k)}
 
 
 @dataclass
@@ -53,11 +68,19 @@ class Sandbox:
         self.stop()
 
 
-def _exec(argv: list[str], timeout: int, cwd: Path | None = None) -> CommandResult:
+def _exec(
+    argv: list[str], timeout: int, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> CommandResult:
     start = time.monotonic()
     try:
         proc = subprocess.run(
-            argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, errors="replace"
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            errors="replace",
+            env=env,
         )
         out = (proc.stdout or "") + (proc.stderr or "")
         return CommandResult(proc.returncode, _truncate(out), round(time.monotonic() - start, 2))
@@ -80,7 +103,7 @@ class LocalSandbox(Sandbox):
         self.workdir = workdir
 
     def run(self, command: str, timeout: int = 600) -> CommandResult:
-        return _exec(["bash", "-lc", command], timeout, cwd=self.workdir)
+        return _exec(["bash", "-lc", command], timeout, cwd=self.workdir, env=scrubbed_env())
 
 
 class DockerSandbox(Sandbox):

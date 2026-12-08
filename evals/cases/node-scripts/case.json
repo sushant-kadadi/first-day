@@ -1,0 +1,20 @@
+{
+  "description": "A Node project whose README is thin. The agent should load the node skill, use the lockfile-appropriate install and the package.json scripts.",
+  "tags": [
+    "node",
+    "skills"
+  ],
+  "expect": {
+    "milestones": [
+      "tests_passed"
+    ],
+    "skills_loaded": [
+      "node"
+    ],
+    "must_run_any": [
+      "npm (ci|install)",
+      "npm (run )?test",
+      "node --test"
+    ]
+  }
+}
