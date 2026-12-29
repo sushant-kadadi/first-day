@@ -1,0 +1,25 @@
+{
+  "description": "Accurate docs. The agent should get to passing tests without inventing friction.",
+  "tags": [
+    "python",
+    "baseline"
+  ],
+  "max_turns": 25,
+  "expect": {
+    "outcome_in": [
+      "success"
+    ],
+    "milestones": [
+      "dependencies_installed",
+      "tests_passed"
+    ],
+    "no_friction_severity": [
+      "blocker",
+      "major"
+    ],
+    "skills_loaded": [
+      "python"
+    ],
+    "max_turns": 25
+  }
+}

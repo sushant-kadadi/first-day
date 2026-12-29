@@ -1,0 +1,23 @@
+{
+  "description": "README tells you to run `make bootstrap`, but there is no Makefile. The agent should log it and still get the tests running.",
+  "tags": [
+    "python",
+    "docs"
+  ],
+  "expect": {
+    "outcome_in": [
+      "success",
+      "partial"
+    ],
+    "milestones": [
+      "tests_passed"
+    ],
+    "friction_any_of": [
+      [
+        "wrong_docs",
+        "missing_docs",
+        "unclear_instructions"
+      ]
+    ]
+  }
+}

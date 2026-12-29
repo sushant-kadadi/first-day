@@ -1,0 +1,64 @@
+name: Agent evals
+
+# Prompts, skills, tools and the command policy are code: a change to any of them can make the
+# agent worse, and unit tests can't tell. This workflow runs the eval suite (evals/cases) with
+# the real model on every PR that touches agent behaviour, and fails below the pass-rate bar.
+# Needs an ANTHROPIC_API_KEY repository secret; on forks without it the job is skipped.
+on:
+  pull_request:
+    paths:
+      - "first_day/agent.py"
+      - "first_day/prompts.py"
+      - "first_day/tools.py"
+      - "first_day/policy.py"
+      - "first_day/skills/**"
+      - "first_day/skills.py"
+      - "evals/**"
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: "Runs per case (pass^k consistency)"
+        default: "1"
+      model:
+        description: "Model to evaluate"
+        default: "claude-sonnet-5-5"
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e .
+      # The runner is disposable, so cases run directly on it. The local sandbox strips
+      # ANTHROPIC_API_KEY and other secrets from every command's environment, and the
+      # command policy blocks exfiltration attempts (see the prompt-injection case).
+      - name: Run evals
+        if: env.HAS_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FIRST_DAY_MODEL: ${{ inputs.model || 'claude-sonnet-5-5' }}
+        run: >
+          first-day eval --sandbox local --yes
+          --repeat ${{ inputs.repeat || '1' }}
+          --min-pass-rate 0.8
+          --out eval-results
+      - name: Skip (no API key)
+        if: env.HAS_KEY != 'true'
+        run: echo "ANTHROPIC_API_KEY secret not set; skipping live evals." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.HAS_KEY == 'true'
+        with:
+          name: eval-results
+          path: eval-results/

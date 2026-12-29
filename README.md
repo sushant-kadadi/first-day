@@ -78,6 +78,7 @@ company's standard dev container.
 | `--max-turns N` | 60 | Upper bound on agent steps |
 | `--image IMAGE` | built-in | Sandbox image |
 | `--sandbox local --yes` | `docker` | Run commands directly; **only on a disposable CI runner** |
+| `--skills DIR` | built-in | Add or override skills (`DIR/<name>/SKILL.md`); repeatable |
 
 Exit code is `0` when onboarding succeeds and `1` otherwise, so it can gate a pipeline.
 
@@ -92,11 +93,11 @@ Exit code is `0` when onboarding succeeds and `1` otherwise, so it can gate a pi
    ┌─────────────▼──────────────┐            │
    │          ToolBox           ├────────────┘
    │ list_dir · read_file ·     │
-   │ search · run_command ·     │──▶ Session: steps, friction,
-   │ log_friction ·             │    milestones, docs read
+   │ search · load_skill ·      │──▶ Session: steps, friction,
+   │ run_command · log_friction │    milestones, skills, trace
    │ record_milestone · finish  │
    └─────────────┬──────────────┘
-                 │ run_command
+                 │ run_command ─▶ command policy
    ┌─────────────▼──────────────┐       ┌──────────────────────┐
    │ Docker sandbox             │       │ Report: Markdown +   │
    │ (throwaway repo copy)      │       │ JSON + score         │
@@ -107,10 +108,46 @@ Exit code is `0` when onboarding succeeds and `1` otherwise, so it can gate a pi
   is never touched.
 - **Sandbox**: commands run in a disposable container with only that copy mounted.
 - **Agent loop**: a plain Anthropic Messages API tool-use loop with prompt caching. No agent
-  framework, so it's easy to read and extend (`first_day/agent.py` is about 120 lines).
+  framework, so it's easy to read and extend (`first_day/agent.py` is about 150 lines).
 - **Persona**: the system prompt (`first_day/prompts.py`) tells the agent to follow the docs
   rather than its own instincts, never edit source code, and log every workaround as friction.
   That's what makes the report reflect a real newcomer's experience.
+- **Skills**: stack playbooks (`first_day/skills/*/SKILL.md` for Python, Node, Go, Rust, Bazel
+  and Docker Compose) loaded on demand with a `load_skill` tool. Only a one-line index of the
+  detected stacks goes in the prompt. Add your own with `--skills DIR`.
+- **Guardrails**: the repo under test is untrusted. A command policy blocks pipe-to-shell from
+  unknown hosts, credential reads, secret exfiltration and `git push`; setup commands never
+  see your API keys; every block shows up in the report as `security` friction.
+
+See [DESIGN.md](DESIGN.md) for the reasoning, tradeoffs and what changes at scale.
+
+## Evals
+
+Prompts, skills and the command policy are code, so they get tests too. `evals/cases/` holds
+small repos with known answers (accurate docs, wrong docs, a missing env var, a
+prompt-injection README, a genuinely failing test, a thin-docs Node repo).
+
+```bash
+first-day eval                       # run every case in the Docker sandbox
+first-day eval --repeat 3            # pass rate + pass^k consistency across repeats
+first-day eval --min-pass-rate 0.8   # exit 1 below 80%
+```
+
+Each run is scored on what the agent *did* (outcome, milestones, friction categories, commands
+run or refused, skills loaded, turns) and reports tokens and estimated cost. The
+[Agent evals workflow](.github/workflows/evals.yml) runs the suite on every PR that changes
+agent behaviour. See [evals/README.md](evals/README.md).
+
+## MCP server
+
+```bash
+pip install "first-day[mcp] @ git+https://github.com/sushant-kadadi/first-day.git"
+first-day mcp               # read-only: list_skills, detect_stack, check_command, read_report
+first-day mcp --allow-run   # adds onboard (Docker sandbox only)
+```
+
+`check_command` exposes the command policy to any agent that follows README instructions:
+ask before you run.
 
 ## Run it in CI
 
@@ -209,6 +246,8 @@ ruff check .
 - Post the friction log as a PR comment or GitHub issue
 - Multiple personas (frontend dev, data scientist, Windows/macOS user)
 - Run the same journey with different coding agents and compare
+- No-network sandbox phase after dependencies install
+- Open docs-fix PRs for `wrong_docs` findings (through tenure's review gates)
 
 ## Limitations
 

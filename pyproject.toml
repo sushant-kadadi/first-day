@@ -20,6 +20,7 @@ dependencies = ["anthropic>=0.40"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
+mcp = ["mcp>=1.2"]
 
 [project.scripts]
 first-day = "first_day.cli:main"
@@ -39,4 +40,4 @@ testpaths = ["tests"]
 addopts = "--ignore=tests/fixtures"
 
 [tool.setuptools.package-data]
-first_day = ["sandbox.Dockerfile"]
+first_day = ["sandbox.Dockerfile", "skills/*/SKILL.md"]

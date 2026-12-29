@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -15,6 +16,7 @@ CATEGORIES = (
     "test_failure",
     "unclear_instructions",
     "slow_step",
+    "security",
     "other",
 )
 MILESTONES = ("dependencies_installed", "build_passed", "tests_passed", "app_running")
@@ -66,13 +68,28 @@ class Session:
     turns: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    skills_loaded: list[str] = field(default_factory=list)
+    blocked_commands: list[dict] = field(default_factory=list)
+    trace: list[dict] = field(default_factory=list)  # one entry per model turn
 
     def elapsed(self) -> float:
         end = self.finished_at or time.time()
         return round(end - self.started_at, 1)
 
+    def cost_usd(self) -> float:
+        """Estimated API spend. Prices are $/million tokens; override per model with
+        FIRST_DAY_PRICE_IN / FIRST_DAY_PRICE_OUT. Cache reads bill at 10% of input."""
+        pin = float(os.environ.get("FIRST_DAY_PRICE_IN", "3"))
+        pout = float(os.environ.get("FIRST_DAY_PRICE_OUT", "15"))
+        cost = (
+            self.input_tokens * pin + self.cache_read_tokens * pin * 0.1 + self.output_tokens * pout
+        ) / 1e6
+        return round(cost, 4)
+
     def to_dict(self) -> dict:
         data = asdict(self)
         data["elapsed_seconds"] = self.elapsed()
+        data["estimated_cost_usd"] = self.cost_usd()
         data["steps"] = [dict(asdict(s), ok=s.ok) for s in self.steps]
         return data
